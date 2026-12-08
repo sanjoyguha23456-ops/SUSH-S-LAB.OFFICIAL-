@@ -4,9 +4,9 @@ name: SUSH'S LAB Android APK Build
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    paths:
+      - '**.zip'
+      - '.github/workflows/build.yml'
 
 permissions:
   contents: read
@@ -25,80 +25,70 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Find and Extract Source ZIP
+      - name: Find and Extract ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Searching for Android source ZIP..."
+          ZIP_FILE="SUSHS-LAB-Official-Phase1-Source.zip"
 
-          ZIP_FILE=$(find . -type f -iname 'SUSHS-LAB-Official-Phase1-Source.zip' | head -n 1)
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ZIP not found at repository root. Searching..."
+            ZIP_FILE=$(find . -type f -name "*.zip" | head -n 1)
+          fi
 
-          if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Source ZIP not found!"
-            echo "Available ZIP files:"
-            find . -type f -iname '*.zip' || true
+          if [ -z "${ZIP_FILE:-}" ] || [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: No ZIP file found!"
             exit 1
           fi
 
-          echo "Found: $ZIP_FILE"
+          echo "Using ZIP: $ZIP_FILE"
 
           mkdir -p extracted_source
           unzip -q "$ZIP_FILE" -d extracted_source
 
-          SETTINGS=$(find extracted_source -name settings.gradle.kts -type f | head -n 1)
+          echo "ZIP extracted successfully."
+
+      - name: Locate Android Project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SETTINGS=$(find extracted_source -type f \
+            \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+            | head -n 1)
 
           if [ -z "$SETTINGS" ]; then
-            echo "ERROR: settings.gradle.kts not found!"
+            echo "ERROR: settings.gradle(.kts) not found!"
+            find extracted_source -maxdepth 4 -type f
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project directory: $PROJECT_DIR"
+          echo "Android project found: $PROJECT_DIR"
 
-          mkdir -p android_project
-          cp -a "$PROJECT_DIR"/. android_project/
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ] && \
+             [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "ERROR: App Gradle file not found!"
+            exit 1
+          fi
 
-          echo "Source extraction completed."
-
-      - name: Setup Gradle
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Verify Android Project
-        run: |
-          set -e
-          cd android_project
-
-          test -f settings.gradle.kts
-          test -f build.gradle.kts
-          test -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
-
-          echo "Project structure verified."
-
       - name: Build Debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          cd android_project
-          gradle --no-daemon assembleDebug
+          gradle --no-daemon --stacktrace assembleDebug
 
-      - name: Verify APK
-        run: |
-          APK="android_project/app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: APK not generated!"
-            exit 1
-          fi
-
-          ls -lh "$APK"
-
-      - name: Upload APK Artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: SUSHS-LAB-Official-Phase1-APK
-          path: android_project/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
