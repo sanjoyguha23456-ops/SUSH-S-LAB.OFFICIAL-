@@ -17,73 +17,73 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Detect Gradle project
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          SETTINGS="$(find . -maxdepth 5 \
-            \( -name settings.gradle.kts -o -name settings.gradle \) \
-            -not -path '*/.git/*' | head -n 1)"
-
-          if [[ -z "$SETTINGS" ]]; then
-            echo "ERROR: No Gradle project found."
-            exit 1
-          fi
-
-          PROJECT_DIR="$(cd "$(dirname "$SETTINGS")" && pwd)"
-
-          test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          if [[ -f "$PROJECT_DIR/gradlew" &&
-                -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.jar" ]]; then
-            echo "HAS_WRAPPER=true" >> "$GITHUB_ENV"
-          else
-            echo "HAS_WRAPPER=false" >> "$GITHUB_ENV"
-          fi
-
-          echo "Project found: $PROJECT_DIR"
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
-
-      - name: Set up Android SDK components
+      - name: Extract ZIP files
         shell: bash
         run: |
           set -euo pipefail
 
-          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          DEST="$RUNNER_TEMP/extracted"
+          mkdir -p "$DEST"
 
-          if [[ -x "$SDKMANAGER" ]]; then
-            yes | "$SDKMANAGER" --licenses >/dev/null || true
-            "$SDKMANAGER" \
-              "platforms;android-35" \
-              "build-tools;35.0.0"
-          else
-            echo "sdkmanager not found."
+          while IFS= read -r -d '' ZIP; do
+            echo "Extracting: $ZIP"
+            unzip -oq "$ZIP" -d "$DEST"
+          done < <(find . -type f -iname '*.zip' -print0)
+
+          echo "ZIP extraction completed."
+
+      - name: Find Android project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT=""
+
+          for ROOT in "$GITHUB_WORKSPACE" "$RUNNER_TEMP/extracted"; do
+            SETTINGS="$(find "$ROOT" \
+              \( -name settings.gradle.kts -o -name settings.gradle \) \
+              -not -path '*/.git/*' -print -quit)"
+
+            if [[ -n "$SETTINGS" ]]; then
+              DIR="$(dirname "$SETTINGS")"
+
+              if [[ -f "$DIR/app/src/main/AndroidManifest.xml" ]]; then
+                PROJECT="$DIR"
+                break
+              fi
+            fi
+          done
+
+          if [[ -z "$PROJECT" ]]; then
+            echo "ERROR: Android Gradle project not found inside uploaded ZIP."
+            find "$RUNNER_TEMP/extracted" -maxdepth 5 -type f | head -100
+            exit 1
           fi
 
-      - name: Create Gradle wrapper if missing
-        if: env.HAS_WRAPPER != 'true'
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          gradle wrapper --gradle-version 8.9 --distribution-type bin
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+          echo "Project found: $PROJECT"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
 
       - name: Get SHA-1 Fingerprint
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
+
+          if [[ ! -f gradlew ]]; then
+            gradle wrapper --gradle-version 8.9 --distribution-type bin
+          fi
+
           chmod +x ./gradlew
           ./gradlew --no-daemon :app:signingReport
 
@@ -93,10 +93,10 @@ jobs:
           chmod +x ./gradlew
           ./gradlew --no-daemon clean assembleDebug
 
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Sushs-Lab-Phase4-Debug-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
